@@ -50,6 +50,7 @@ Explore the detailed documentation to get started or dive deep into the architec
 - **[ML Pipeline Details](ML-Pipeline)**: Technical breakdown of the ONNX models and processing flow.
 - **[Getting Started](Installation-Guide)**: Instructions for Docker and local setup.
 - **[API Reference](API-Reference)**: Documentation for REST and WebSocket endpoints.
+- **[FrontEnd](Frotnend-docs)**:  Frontend Documentation about Web Reactive Components
 - **[User Guide](User-Guide)**: How to enroll biometrics and use the inference dashboard.
 - **[PCA & Analytics](Analytics-Deep-Dive)**: Understanding the embedding visualizations and affective metrics.
 
