@@ -1,139 +1,186 @@
-# EMOTITRON
+## Project Overview
 
-Emotitron is a real-time biometric and emotion intelligence web application.
-It captures a user’s live face stream frame, validates that the subject is a real person (anti-spoofing), verifies identity against a registered facial template, detects the current emotion, and stores historical emotion statistics for analytics.
+**FaceEmotionTrackAI** is a real-time face analysis system providing face detection, emotion recognition, liveness detection, and biometric similarity matching via a streaming WebSocket API.
 
-It is designed for authenticated users with a secure profile workflow and biometric-gated sensitive actions.
+**Tech Stack**: FastAPI (Python 3.12) · PostgreSQL + pgvector · ONNX Runtime · React 18 + Vite + Three.js · Docker
 
-## What the App Does
+**ML Pipeline order**: SCRFD (detection) → MiniFASNetV2 (liveness) → ArcFace (512D embeddings) → EmotiEffLib (emotion)
 
-1. Registers users with standard account data (name, email, password, etc.).
-2. Enrolls a biometric face template (512D embedding) per user.
-3. Processes live webcam frames in real time through an ONNX inference pipeline.
-4. Detects and returns:
-   - Face location
-   - Liveness score (real vs spoof)
-   - Identity match score
-   - Dominant emotion + class probabilities
-   - Face geometry metrics (eye state, drowsiness signal, mouth/yawn proxy, head pose)
-5. Stores emotion events in PostgreSQL for each authenticated user.
-6. Exposes REST analytics endpoints for emotion history, summaries, details, and PCA visualization of face embeddings.
-7. Enforces biometric verification before sensitive profile updates (when enrolled).
+## Commands
 
-## Core Technology Stack
+### Backend (via Docker)
 
-### Backend
-- FastAPI
-- ONNX Runtime
-- OpenCV
-- SQLAlchemy
-- PostgreSQL + pgvector
-- JWT authentication
+```bash
+# Run all tests
+docker exec emotrack_backend pytest
 
-### Models (ONNX)
-- Face Detection: SCRFD
-- Liveness (Anti-spoof): MiniFASNetV2
-- Face Recognition: ArcFace (512D embedding)
-- Emotion Recognition: EmotiEffLib / EfficientNet-B0
+# Run a specific test file
+docker exec emotrack_backend pytest tests/test_integration_auth.py
+
+# Run with verbose + print output
+docker exec emotrack_backend pytest tests/test_integration_auth.py -v -s
+
+# Lint (ruff)
+docker exec emotrack_backend ruff check app/
+
+# Database migrations
+docker exec emotrack_backend alembic revision --autogenerate -m "description"
+docker exec emotrack_backend alembic upgrade head
+
+# Debug access
+docker logs emotrack_backend
+docker exec -it emotrack_backend bash
+docker exec emotrack_backend psql -U beauAdmin -d emotrack
+```
 
 ### Frontend
-- React + Vite
-- Axios
-- TailwindCSS
-- Recharts
 
-## How It Works (End-to-End)
+```bash
+cd frontend
+npm install
+npm run dev       # Vite dev server
+npm run build     # Production build
+npm run preview   # Preview production build
+```
 
-### 1. Authentication & Session
-- User registers and logs in.
-- Backend returns JWT token.
-- Frontend sends this token on protected API calls and WebSocket connection.
+### Docker Compose
 
-### 2. Biometric Enrollment
-- User uploads/captures a face image.
-- Backend:
-  - Detects exactly one face.
-  - Runs liveness check.
-  - Aligns face using landmarks.
-  - Extracts normalized 512D ArcFace embedding.
-  - Stores embedding in `users.face_embedding` (pgvector).
+```bash
+docker compose up --build     # Start all services
+docker compose down           # Stop all services
+```
+## Architecture
 
-### 3. Live Stream Inference
-- Frontend opens webcam and sends frames over WebSocket.
-- For each frame, backend pipeline runs:
-  - Face detection
-  - Liveness
-  - Recognition embedding + cosine similarity against stored template
-  - Emotion classification
-  - Geometry analysis
-- Backend responds with JSON results for UI rendering and telemetry.
-- Emotion records are stored in DB for historical analytics.
+### Backend (`backend/app/`)
 
-### 4. Emotion Analytics
-- User can query:
-  - Paginated history
-  - Summary (dominant emotion, counts, percentages, average confidence)
-  - Per-emotion detail
-  - Emotion scores and chart payloads
-  - PCA embedding projection for visualization
+| Layer | Path | Purpose |
+|-------|------|---------|
+| Routers | `api/routers/` | auth, users, emotions, inference, analytics |
+| WebSocket | `api/websockets/stream.py` | `/ws/stream` — real-time frame analysis |
+| WS Manager | `api/websockets/manager.py` | Connection registry `{user_id → WebSocket}` |
+| Config | `core/config.py` | Pydantic settings from environment |
+| DB init | `core/database.py` | Engine, `init_db()`, `get_db` dependency |
+| Session | `core/session.py` | Second `get_db` dependency (used by auth/users) |
+| Security | `core/security.py` | JWT, password hashing (passlib + bcrypt) |
+| ML Engine | `services/inference_engine.py` | Singleton loading all 4 ONNX models |
+| Face Geometry | `services/face_geometry.py` | EAR/MAR/head-pose from 5-point landmarks |
+| Face Math | `services/face_math.py` | Cosine similarity, PCA reduction |
+| Analytics | `services/analytics.py` | PCA aggregation pipeline for embeddings |
+| Models | `models/` | User, Emotion, FaceSessionEmbedding ORM models |
+| ML Weights | `ml_weights/` | `.onnx` model files (not in version control) |
 
-### 5. Security Feature
-- If user has enrolled biometrics, sensitive profile updates require live biometric verification before saving.
+**`get_db` exists in TWO modules**: `core/session.py` and `core/database.py`. Different routers import from different sources. This matters for tests (see below).
 
-## Data Stored Per User
+### WebSocket Frame Response
+`/ws/stream?token=<jwt>` returns per-frame JSON:
+```json
+{
+  "status": "success",
+  "bbox": [x1, y1, x2, y2],
+  "liveness": {"is_live": bool, "score": 0.0},
+  "biometrics": {"is_match": bool, "similarity_score": 0.0},
+  "emotion": {"dominant_emotion": "string", "confidence": 0.0, "emotion_scores": {}},
+  "geometry": {"ear": {}, "mar": {}, "head_pose": {}, "expressions": {}},
+  "metrics": {"face_detection_ms": 0.0},
+  "analytics": {"timestamp": 0.0, "ear": 0.0, "mar": 0.0}
+}
+```
 
-- Identity data (name, email, password hash, optional profile fields)
-- Biometric template (512D vector)
-- Emotion events:
-  - Dominant emotion
-  - Confidence
-  - Full class score distribution (JSONB)
-  - Timestamp
-- Session embeddings for analytics/PCA (optional stream history)
+### Frontend (`frontend/src/`)
+React 18 + Vite + Tailwind. Key directories: `api/` (axios wrappers), `components/`, `pages/`, `hooks/`, `context/`, `core/` (WebSocket client). Uses **Three.js + @react-three/fiber** for 3D PCA scatter plot visualization, **Recharts** for 2D charts.
 
-## User Instructions
+## Testing
 
-### A. Create Account
-1. Open app.
-2. Register with name, email, password.
-3. Log in.
+### Integration Test Pattern
 
-### B. Enroll Biometrics (Required for identity matching)
-1. Go to Profile.
-2. Open camera or upload image.
-3. Capture clear frontal face in good lighting.
-4. Wait for enrollment success message.
+```python
+from contextlib import asynccontextmanager
+from sqlalchemy.pool import StaticPool
 
-### C. Use Live Inference
-1. Open Inference page.
-2. Allow camera permissions.
-3. Keep face in frame.
-4. Watch live outputs:
-   - connection/liveness status
-   - dominant emotion
-   - radar distribution
-   - geometry indicators
+# 1. Override lifespan BEFORE creating TestClient — prevents ML loading + PG connection
+@asynccontextmanager
+async def _empty_lifespan(_app):
+    yield
 
-### D. View Emotion Insights
-1. Open Emotions/History pages.
-2. Filter and review emotion timeline and confidence.
-3. Use Analytics page for aggregate behavior and PCA data.
+app.router.lifespan_context = _empty_lifespan
 
-### E. Update Profile Securely
-1. Edit profile fields.
-2. If biometrics are enrolled, complete biometric verification modal.
-3. Save updates after verification passes.
+# 2. Shared in-memory SQLite — regular sqlite:// creates a separate DB per connection!
+SQLITE_URL = "sqlite:///:memory:?cache=shared"
 
-## Recommended Usage Conditions
+@pytest.fixture(scope="function")
+def db_session():
+    engine = create_engine(
+        SQLITE_URL,
+        connect_args={"check_same_thread": False, "uri": True},
+        poolclass=StaticPool,
+    )
+    _patch_vector_columns()
+    Base.metadata.create_all(bind=engine)
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
 
-- Good front lighting
-- Frontal pose
-- Single face in frame
-- Stable camera (low motion blur)
-- Avoid reflective spoof media (screens/photos), as liveness check will reject
+# 3. Override BOTH get_db imports — routers import from different modules
+from app.core.session import get_db as session_get_db
+from app.core.database import get_db as database_get_db
 
-## Operational Notes
+@pytest.fixture(scope="function")
+def client(db_session):
+    def override_get_db():
+        yield db_session
 
-- No DB migration is needed for frontend/verification flow fixes unless schema changes are introduced.
-- Logging is configured to avoid CI import-time filesystem permission issues.
-- The app is Dockerized and supports local dev with `docker-compose` or split frontend/backend runs.
+    app.dependency_overrides[session_get_db] = override_get_db
+    app.dependency_overrides[database_get_db] = override_get_db
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+```
+
+**Symptom when only one `get_db` is overridden**: API reads return empty results even though test data was inserted — the route silently queries real PostgreSQL.
+
+### Patching PostgreSQL Types for SQLite
+
+```python
+from pgvector.sqlalchemy import Vector
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Text
+from sqlalchemy.types import TypeDecorator
+
+class VectorAsText(TypeDecorator):
+    impl = Text
+    cache_ok = True
+    def process_bind_param(self, value, dialect):
+        return str(list(value)) if value is not None else None
+    def process_result_value(self, value, dialect):
+        import ast
+        return ast.literal_eval(value) if value is not None else None
+
+class JsonAsText(TypeDecorator):
+    """Use this — NOT plain Text() — for JSONB columns; plain Text() breaks dict inserts."""
+    impl = Text
+    cache_ok = True
+    def process_bind_param(self, value, dialect):
+        import json
+        return json.dumps(value) if value is not None else None
+    def process_result_value(self, value, dialect):
+        import json
+        try:
+            return json.loads(value) if value is not None else None
+        except (ValueError, TypeError):
+            return value
+
+def _patch_vector_columns():
+    for mapper in Base.registry.mappers:
+        for column in mapper.mapped_table.columns:
+            if isinstance(column.type, Vector):
+                column.type = VectorAsText()
+            elif isinstance(column.type, JSONB):
+                column.type = JsonAsText()  # NOT Text() — Text() breaks dict inserts
+```
+
